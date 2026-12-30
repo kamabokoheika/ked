@@ -1040,7 +1040,14 @@ impl Editor {
                     }
                 } else {
                     summarized = true;
-                    out.push(self.diff_summary_line(a.len(), b.len()));
+                    out.push(match self.cfg.lang {
+                        Lang::Ja => format!(
+                            "差分が大きすぎるため要約のみ表示: {pairs} 行の変更（同位置比較）"
+                        ),
+                        Lang::En => format!(
+                            "diff too large to display: ~{pairs} lines changed (positional compare)"
+                        ),
+                    });
                 }
             } else if a.len() + b.len() <= dump_max {
                 summarized = false;
@@ -2029,8 +2036,7 @@ mod tests {
         let out = e.execute("diff");
         assert_eq!(out.lines().count(), 1);
         assert!(out.contains("too large to display"));
-        assert!(out.contains("-1500"));
-        assert!(out.contains("+1500"));
+        assert!(out.contains("~1500 lines changed"));
     }
 
     #[test]
