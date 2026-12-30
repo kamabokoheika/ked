@@ -165,7 +165,25 @@ fn run() -> i32 {
     // Open the file if it exists; a missing file starts a fresh buffer.
     if let Some(f) = &file {
         match std::fs::read(f) {
-            Ok(bytes) => ed.load_str(&String::from_utf8_lossy(&bytes)),
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => ed.load_str(&text),
+                Err(_) => {
+                    // Never risk rewriting a file we cannot decode losslessly.
+                    eprintln!(
+                        "ked: {}",
+                        m2e(
+                            ed.config().lang,
+                            &format!(
+                                "{f}: UTF-8 として不正なバイト列があります。開けません（まず UTF-8 へ変換してください）"
+                            ),
+                            &format!(
+                                "{f}: not valid UTF-8 - refusing to open (convert it to UTF-8 first)"
+                            )
+                        )
+                    );
+                    return 1;
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 eprintln!("ked: {f}: {e}");

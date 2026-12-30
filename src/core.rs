@@ -192,6 +192,8 @@ pub struct Editor {
     events: Vec<Event>,
     path: Option<String>,
     hooks_allowed: bool,
+    /// line-ending style sniffed at load time (true = CRLF), kept on save
+    crlf: bool,
 }
 
 impl Default for Editor {
@@ -221,6 +223,7 @@ impl Editor {
             events: Vec::new(),
             path: None,
             hooks_allowed: true,
+            crlf: false,
         }
     }
 
@@ -229,6 +232,7 @@ impl Editor {
     /// Replace the whole buffer (used at startup / by `ked_load`).
     pub fn load_str(&mut self, s: &str) {
         self.lines = s.lines().map(|l| l.to_string()).collect();
+        self.crlf = s.contains("\r\n");
         self.initial = self.lines.clone();
         self.undo.clear();
         self.redo.clear();
@@ -240,13 +244,20 @@ impl Editor {
     }
 
     /// Current buffer serialized as UTF-8 text (host writes it to disk / memory).
+    /// The line-ending style sniffed at load time is preserved.
     pub fn content(&self) -> String {
+        let sep = if self.crlf { "\r\n" } else { "\n" };
         let mut s = String::with_capacity(self.lines.iter().map(|l| l.len() + 1).sum());
         for l in &self.lines {
             s.push_str(l);
-            s.push('\n');
+            s.push_str(sep);
         }
         s
+    }
+
+    /// Line-ending style sniffed at load time (true = CRLF, false = LF).
+    pub fn uses_crlf(&self) -> bool {
+        self.crlf
     }
 
     pub fn lines(&self) -> &[String] {
@@ -2189,6 +2200,32 @@ mod tests {
         e.execute("a $ second");
         assert_eq!(e.lines(), &["first", "second"]);
         assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn crlf_roundtrip() {
+        let mut e = Editor::new();
+        e.load_str("a\r\nb\r\n");
+        assert!(e.uses_crlf());
+        e.execute("e 2 B");
+        assert_eq!(e.content(), "a\r\nB\r\n");
+        assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn lf_files_stay_lf() {
+        let mut e = ed_with("a\nb\n");
+        assert!(!e.uses_crlf());
+        e.execute("a 1 x");
+        assert_eq!(e.content(), "a\nx\nb\n");
+    }
+
+    #[test]
+    fn mixed_endings_prefer_crlf() {
+        let mut e = Editor::new();
+        e.load_str("a\r\nb\n");
+        assert!(e.uses_crlf());
+        assert_eq!(e.content(), "a\r\nb\r\n");
     }
 
     #[test]

@@ -240,3 +240,29 @@ fn pipe_new_file_workflow() {
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "first\n");
     std::fs::remove_file(&p).ok();
 }
+
+#[test]
+fn non_utf8_file_is_refused_not_corrupted() {
+    let p = tmpfile("sjis");
+    // Shift_JIS bytes for "こんにちは"
+    let sjis: Vec<u8> = vec![0x82, 0xB1, 0x82, 0xF1, 0x82, 0xC9, 0x82, 0xBF, 0x82, 0xCD];
+    std::fs::write(&p, &sjis).unwrap();
+    let path = p.to_str().unwrap();
+    let (_, e, c) = run_ked(&[path, "--lang", "en"], "sq\n");
+    assert_eq!(c, 1, "stderr: {e}");
+    assert!(e.contains("UTF-8"), "stderr: {e}");
+    // the original bytes must be untouched
+    assert_eq!(std::fs::read(&p).unwrap(), sjis);
+    std::fs::remove_file(&p).ok();
+}
+
+#[test]
+fn crlf_file_keeps_line_endings() {
+    let p = tmpfile("crlf");
+    std::fs::write(&p, b"one\r\ntwo\r\n").unwrap();
+    let path = p.to_str().unwrap();
+    let (_, e, c) = run_ked(&[path, "--lang", "en"], "e 2 TWO\nsq\n");
+    assert_eq!(c, 0, "stderr: {e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"one\r\nTWO\r\n");
+    std::fs::remove_file(&p).ok();
+}
