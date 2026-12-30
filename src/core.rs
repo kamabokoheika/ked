@@ -16,13 +16,13 @@ const WINDOW_MAX: usize = 40;
 /// Lines shown around the cursor when windowing a large file.
 const WINDOW_SPAN: usize = 30;
 /// Max edit distance for the precise Myers diff in `diff` (trace memory
-/// ~D² i32 = 4 MB worst case); full rewrites beyond this fall back to the
-/// cheap whole-middle report with an explicit note.
+/// ~D² i32 = 4 MB worst case); beyond this the anchor-based (patience)
+/// fallback takes over, and only a full rewrite without usable anchors
+/// ends in the vague summary.
 const MYERS_D_CAP: usize = 1_000;
-/// Max output lines for the non-precise diff fallbacks; beyond this only a
-/// summary is shown (keeps fallback output in line with the precise path's
-/// own worst case of ~2·D lines).
-const FALLBACK_DUMP_MAX_LINES: usize = 2_000;
+/// Max output lines for the anchor-based fallback; beyond this only the
+/// vague summary is shown.
+const ANCHOR_OUTPUT_MAX: usize = 10_000;
 
 // ---------------------------------------------------------------------------
 // Language / config
@@ -988,9 +988,10 @@ impl Editor {
 
     /// Line diff: trim the common prefix/suffix, then run Myers O(ND) over the
     /// edited middle so only truly changed lines appear — even for scattered
-    /// edits in large files. When the edit distance exceeds MYERS_D_CAP
-    /// (massive rewrite), fall back to the cheap whole-middle report with an
-    /// explicit note so readers know it is approximated.
+    /// edits in large files. When the edit distance exceeds MYERS_D_CAP, the
+    /// anchor-based (patience-style) fallback splits the middle at unique
+    /// common lines and diffs each segment precisely; only a full rewrite
+    /// without usable anchors ends in the vague summary.
     fn cmd_diff(&self) -> Result<String, Fail> {
         let old = &self.initial;
         let new = &self.lines;
@@ -1024,65 +1025,117 @@ impl Editor {
         };
         if !precise {
             out.clear();
-            let dump_max = FALLBACK_DUMP_MAX_LINES;
-            let summarized;
-            if a.len() == b.len() {
-                // same line count: compare positionally, report only the
-                // differing lines
-                let pairs = a.iter().zip(b.iter()).filter(|(x, y)| x != y).count();
-                if pairs * 2 <= dump_max {
-                    summarized = false;
-                    for (x, y) in a.iter().zip(b.iter()) {
-                        if x != y {
-                            out.push(self.paint_diff('-', x));
-                            out.push(self.paint_diff('+', y));
-                        }
+            let anchored = self.anchored_diff(a, b, &mut out);
+            match anchored {
+                Some(exact) if out.len() <= ANCHOR_OUTPUT_MAX => {
+                    if !exact {
+                        out.push(m2(
+                            self.cfg.lang,
+                            "（変更が多いため簡易差分で表示しています）",
+                            "(approximated diff: too many changes for precise matching)",
+                        ));
                     }
-                } else {
-                    summarized = true;
-                    out.push(match self.cfg.lang {
-                        Lang::Ja => format!(
-                            "差分が大きすぎるため要約のみ表示: {pairs} 行の変更（同位置比較）"
-                        ),
-                        Lang::En => format!(
-                            "diff too large to display: ~{pairs} lines changed (positional compare)"
-                        ),
-                    });
                 }
-            } else if a.len() + b.len() <= dump_max {
-                summarized = false;
-                for l in a {
-                    out.push(self.paint_diff('-', l));
+                _ => {
+                    out.clear();
+                    out.push(m2(
+                        self.cfg.lang,
+                        "差分が大きすぎて正確に表示できません（少なくとも1000行以上の変更があります）。'view' で確認してください。",
+                        "diff too large to display precisely (at least 1000 changed lines) - use 'view' to inspect.",
+                    ));
                 }
-                for l in b {
-                    out.push(self.paint_diff('+', l));
-                }
-            } else {
-                summarized = true;
-                out.push(self.diff_summary_line(a.len(), b.len()));
-            }
-            if !summarized {
-                out.push(m2(
-                    self.cfg.lang,
-                    "（変更が多いため簡易差分で表示しています）",
-                    "(approximated diff: too many changes for precise matching)",
-                ));
             }
         }
         Ok(out.join("\n"))
     }
 
-    /// One-line summary used when the diff is too large to display.
-    fn diff_summary_line(&self, dels: usize, adds: usize) -> String {
-        match self.cfg.lang {
-            Lang::Ja => format!(
-                "差分が大きすぎるため要約のみ表示: -{dels} 行 / +{adds} 行（計 {} 行の変更）",
-                dels + adds
-            ),
-            Lang::En => format!(
-                "diff too large to display: -{dels} lines / +{adds} lines ({} changed in total)",
-                dels + adds
-            ),
+    /// Anchor-based (patience-style) fallback used when the middle is too
+    /// large for Myers' D-cap: split both sides at lines that appear exactly
+    /// once in each and common to both, then diff each segment precisely.
+    /// Returns None when there are no usable anchors. `exact` is false when
+    /// any segment exceeded the Myers cap and was rendered crudely.
+    fn anchored_diff(&self, a: &[String], b: &[String], out: &mut Vec<String>) -> Option<bool> {
+        use std::collections::HashMap;
+        let mut ca: HashMap<&str, i32> = HashMap::new();
+        for l in a {
+            *ca.entry(l.as_str()).or_insert(0) += 1;
+        }
+        let mut cb: HashMap<&str, i32> = HashMap::new();
+        let mut pb: HashMap<&str, usize> = HashMap::new();
+        for (j, l) in b.iter().enumerate() {
+            *cb.entry(l.as_str()).or_insert(0) += 1;
+            pb.insert(l.as_str(), j);
+        }
+        // candidate anchors: lines unique in a AND unique in b
+        let mut cand: Vec<(usize, usize)> = Vec::new();
+        for (i, l) in a.iter().enumerate() {
+            if ca[l.as_str()] == 1 {
+                if let Some(&j) = pb.get(l.as_str()) {
+                    if cb[l.as_str()] == 1 {
+                        cand.push((i, j));
+                    }
+                }
+            }
+        }
+        if cand.is_empty() {
+            return None;
+        }
+        // longest increasing subsequence of a-positions (candidates are
+        // ordered by b-position), so the chosen anchors increase in both files
+        cand.sort_by_key(|c| c.1);
+        let mut tail: Vec<usize> = Vec::new();
+        let mut prev: Vec<Option<usize>> = vec![None; cand.len()];
+        for (idx, c) in cand.iter().enumerate() {
+            let p = tail
+                .binary_search_by(|t| cand[*t].0.cmp(&c.0))
+                .unwrap_or_else(|p| p);
+            if p == tail.len() {
+                tail.push(idx);
+            } else {
+                tail[p] = idx;
+            }
+            prev[idx] = p.checked_sub(1).map(|q| tail[q]);
+        }
+        let mut anchors: Vec<(usize, usize)> = Vec::new();
+        let mut cur = tail.last().copied();
+        while let Some(ci) = cur {
+            anchors.push(cand[ci]);
+            cur = prev[ci];
+        }
+        anchors.reverse();
+        // diff each segment between consecutive anchors
+        let (mut pa, mut pb) = (0usize, 0usize);
+        let mut exact = true;
+        for (ia, ib) in &anchors {
+            self.emit_segment(&a[pa..*ia], &b[pb..*ib], out, &mut exact);
+            pa = *ia + 1;
+            pb = *ib + 1;
+        }
+        self.emit_segment(&a[pa..], &b[pb..], out, &mut exact);
+        Some(exact)
+    }
+
+    /// Emit one anchor-bounded segment: pure adds/dels when one side is
+    /// empty, otherwise Myers — falling back to the crude whole-segment
+    /// report (and marking the result inexact) when the segment exceeds the
+    /// Myers cap.
+    fn emit_segment(&self, seg_a: &[String], seg_b: &[String], out: &mut Vec<String>, exact: &mut bool) {
+        if seg_a.is_empty() {
+            for l in seg_b {
+                out.push(self.paint_diff('+', l));
+            }
+        } else if seg_b.is_empty() {
+            for l in seg_a {
+                out.push(self.paint_diff('-', l));
+            }
+        } else if !self.myers_diff(seg_a, seg_b, out) {
+            for l in seg_a {
+                out.push(self.paint_diff('-', l));
+            }
+            for l in seg_b {
+                out.push(self.paint_diff('+', l));
+            }
+            *exact = false;
         }
     }
 
@@ -1997,8 +2050,8 @@ mod tests {
     }
 
     #[test]
-    fn diff_fallback_positional_compare() {
-        // equal-length fallback (D = 1500 > cap): only differing lines appear
+    fn diff_anchored_equal_length() {
+        // D = 1500 > Myers cap: the anchor fallback keeps it precise
         let mut original = String::new();
         let mut modified = String::new();
         for i in 1..=3000 {
@@ -2014,13 +2067,14 @@ mod tests {
         let out = e.execute("diff");
         assert_eq!(out.lines().filter(|l| l.starts_with('-')).count(), 750);
         assert_eq!(out.lines().filter(|l| l.starts_with('+')).count(), 750);
-        assert!(out.contains("approximated"));
-        assert!(!out.contains("too large to display"));
+        assert!(!out.contains("approximated"));
+        assert!(!out.contains("too large"));
     }
 
     #[test]
-    fn diff_fallback_summary_when_huge() {
-        // 1500 differing pairs -> 3000 lines > dump cap -> one-line summary
+    fn diff_anchored_every_second_line() {
+        // D = 3000 > cap, but 1500 unique unchanged lines act as anchors:
+        // every edit is still reported precisely
         let mut original = String::new();
         let mut modified = String::new();
         for i in 1..=3000 {
@@ -2034,9 +2088,82 @@ mod tests {
         let mut e = ed_with(&modified);
         e.initial = original.lines().map(|l| l.to_string()).collect();
         let out = e.execute("diff");
+        assert_eq!(out.lines().filter(|l| l.starts_with('-')).count(), 1500);
+        assert_eq!(out.lines().filter(|l| l.starts_with('+')).count(), 1500);
+        assert!(!out.contains("approximated"));
+        assert!(!out.contains("too large"));
+    }
+
+    #[test]
+    fn diff_anchored_deletion_plus_edits() {
+        // agent field report: 1 deletion + 1000 replacements in a 10k-line
+        // file used to produce a misleading "everything changed" summary
+        let mut original = String::new();
+        for i in 1..=10001 {
+            original.push_str(&format!("line{i}\n"));
+        }
+        let mut modified = String::new();
+        for i in 1..=10001 {
+            if i == 5 {
+                continue; // the deletion
+            }
+            if i >= 10 && i % 10 == 0 {
+                modified.push_str(&format!("CHANGED{i}\n")); // 1000 replacements
+            } else {
+                modified.push_str(&format!("line{i}\n"));
+            }
+        }
+        let mut e = ed_with(&modified);
+        e.initial = original.lines().map(|l| l.to_string()).collect();
+        let out = e.execute("diff");
+        assert_eq!(out.lines().filter(|l| l.starts_with('-')).count(), 1001);
+        assert_eq!(out.lines().filter(|l| l.starts_with('+')).count(), 1000);
+        assert!(out.contains("-line5"));
+        assert!(out.contains("-line10"));
+        assert!(out.contains("+CHANGED10"));
+        assert!(!out.contains("approximated"));
+        assert!(!out.contains("too large"));
+    }
+
+    #[test]
+    fn diff_no_anchors_vague_summary() {
+        // all-duplicate lines: no anchors exist -> vague summary, no numbers
+        let mut original = String::new();
+        let mut modified = String::new();
+        for _ in 0..3000 {
+            original.push_str("x\n");
+            modified.push_str("y\n");
+        }
+        let mut e = ed_with(&modified);
+        e.initial = original.lines().map(|l| l.to_string()).collect();
+        let out = e.execute("diff");
         assert_eq!(out.lines().count(), 1);
-        assert!(out.contains("too large to display"));
-        assert!(out.contains("~1500 lines changed"));
+        assert!(out.contains("too large to display precisely"));
+        assert!(out.contains("at least 1000"));
+    }
+
+    #[test]
+    fn diff_anchored_crude_segment_notes() {
+        // a contiguous 1200-line rewrite between anchors (s0 before, e1
+        // after) exceeds the Myers cap per segment: crude render + note
+        let mut original = String::from("s0\n");
+        let mut modified = String::from("s0\n");
+        for i in 1..=1200 {
+            original.push_str(&format!("u{i}\n"));
+            modified.push_str(&format!("v{i}\n"));
+        }
+        original.push_str("e1\ntail\n");
+        modified.push_str("e1\nTAIL\n");
+        let mut e = ed_with(&modified);
+        e.initial = original.lines().map(|l| l.to_string()).collect();
+        let out = e.execute("diff");
+        assert_eq!(out.lines().filter(|l| l.starts_with('-')).count(), 1201);
+        assert_eq!(out.lines().filter(|l| l.starts_with('+')).count(), 1201);
+        assert!(out.contains("approximated"));
+        assert!(out.contains("-u1"));
+        assert!(out.contains("+v1"));
+        assert!(out.contains("-tail"));
+        assert!(out.contains("+TAIL"));
     }
 
     #[test]
