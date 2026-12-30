@@ -88,6 +88,25 @@ bye.
 
 ## インストール
 
+### ワンライナー導入（Linux / macOS / Termux）
+
+新しい VPS や Docker コンテナでも、この1行のコピペだけで使える状態になります:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kamabokoheika/ked/main/install.sh | sh
+```
+
+中身を確認してから実行したい場合はこちら:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kamabokoheika/ked/main/install.sh -o install.sh && sh install.sh
+```
+
+- OS とアーキテクチャ（x86_64 / aarch64）を自動判別し、最新リリースの**静的リンク**バイナリを `/usr/local/bin`（Termux は `$PREFIX/bin`）へ配置します
+- 書き込み権限がない場合は `sudo` 経由、それも不可なら `~/.local/bin` へ fall back（`KED_INSTALL_DIR=~/bin sh install.sh` で明示指定可）
+- 依存は `curl` または `wget` と `tar` のみ（Docker の slim イメージでもそのまま動きます）
+- Windows は [Releases](../../releases) の zip を利用してください
+
 ### リリース済みバイナリ（推奨）
 
 [Releases](../../releases) から各プラットフォームのシングルバイナリをダウンロード:
@@ -112,8 +131,8 @@ cargo install --path .   # または cargo build --release
 ### Termux (Android)
 
 ```bash
-pkg install rust
-cargo install --git https://github.com/kamabokoheika/ked
+curl -fsSL https://raw.githubusercontent.com/kamabokoheika/ked/main/install.sh | sh
+# またはソースから: pkg install rust && cargo install --git https://github.com/kamabokoheika/ked
 ```
 
 ## クイックスタート
