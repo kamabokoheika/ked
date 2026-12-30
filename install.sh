@@ -66,7 +66,7 @@ fi
 # ---- resolve the latest release (no jq required) --------------------------
 
 tag=$(fetch "https://api.github.com/repos/$REPO/releases/latest" |
-    grep -m1 '"tag_name"' |
+    grep '"tag_name"' |
     sed -E 's/.*"v?"?([0-9][0-9.]*)".*/\1/')
 if [ -z "$tag" ]; then
     echo "ked installer: could not resolve the latest release" >&2
