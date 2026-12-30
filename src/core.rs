@@ -15,6 +15,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const WINDOW_MAX: usize = 40;
 /// Lines shown around the cursor when windowing a large file.
 const WINDOW_SPAN: usize = 30;
+/// DP cells allowed for the LCS in `diff` (8 MB transient worst case); larger
+/// rewritten middles fall back to the cheap whole-middle report.
+const LCS_CELL_BUDGET: u64 = 2_000_000;
 
 // ---------------------------------------------------------------------------
 // Language / config
@@ -950,8 +953,9 @@ impl Editor {
         }
     }
 
-    /// Simple, cheap diff: trim the common prefix/suffix, then report the middle
-    /// as `-` (old) and `+` (new). Deterministic and O(n) memory.
+    /// Line diff: trim the common prefix/suffix, then run an LCS over the
+    /// (usually tiny) edited middle so only truly changed lines appear.
+    /// Falls back to the cheap whole-middle report when the middle is huge.
     fn cmd_diff(&self) -> Result<String, Fail> {
         let old = &self.initial;
         let new = &self.lines;
@@ -967,14 +971,67 @@ impl Editor {
         while s < min - p && old[old.len() - 1 - s] == new[new.len() - 1 - s] {
             s += 1;
         }
+        let a = &old[p..old.len() - s];
+        let b = &new[p..new.len() - s];
         let mut out: Vec<String> = Vec::new();
-        for l in &old[p..old.len() - s] {
-            out.push(self.paint_diff('-', l));
-        }
-        for l in &new[p..new.len() - s] {
-            out.push(self.paint_diff('+', l));
+        if a.is_empty() {
+            for l in b {
+                out.push(self.paint_diff('+', l));
+            }
+        } else if b.is_empty() {
+            for l in a {
+                out.push(self.paint_diff('-', l));
+            }
+        } else if (a.len() as u64 + 1) * (b.len() as u64 + 1) <= LCS_CELL_BUDGET {
+            self.lcs_diff(a, b, &mut out);
+        } else {
+            for l in a {
+                out.push(self.paint_diff('-', l));
+            }
+            for l in b {
+                out.push(self.paint_diff('+', l));
+            }
         }
         Ok(out.join("\n"))
+    }
+
+    /// LCS (dynamic programming) walk over the edited middle, emitting
+    /// deletions before insertions at each edit point, in document order.
+    fn lcs_diff(&self, a: &[String], b: &[String], out: &mut Vec<String>) {
+        let n = a.len();
+        let m = b.len();
+        let w = m + 1;
+        let mut dp = vec![0u32; (n + 1) * w];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                dp[i * w + j] = if a[i] == b[j] {
+                    dp[(i + 1) * w + j + 1] + 1
+                } else {
+                    dp[(i + 1) * w + j].max(dp[i * w + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < n && j < m {
+            if a[i] == b[j] {
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
+                out.push(self.paint_diff('-', &a[i]));
+                i += 1;
+            } else {
+                out.push(self.paint_diff('+', &b[j]));
+                j += 1;
+            }
+        }
+        while i < n {
+            out.push(self.paint_diff('-', &a[i]));
+            i += 1;
+        }
+        while j < m {
+            out.push(self.paint_diff('+', &b[j]));
+            j += 1;
+        }
     }
 
     fn cmd_save(&mut self) -> Result<String, Fail> {
@@ -1740,6 +1797,37 @@ mod tests {
     fn diff_no_change() {
         let mut e = ed_with("a\nb");
         assert!(e.execute("diff").contains("no changes"));
+    }
+
+    #[test]
+    fn diff_reports_only_changed_lines() {
+        // regression (agent field report): a middle edit plus a trailing
+        // append must NOT drag unchanged tail lines into the diff
+        let mut e = ed_with("logging:\n  level: info\n  format: json");
+        e.execute("e 2   level: debug");
+        e.execute("a 3   extra: true");
+        let out = e.execute("diff");
+        assert!(out.contains("-  level: info"));
+        assert!(out.contains("+  level: debug"));
+        assert!(out.contains("+  extra: true"));
+        assert!(!out.contains("-logging:"));
+        assert!(!out.contains("+logging:"));
+        assert!(!out.contains("-  format: json"));
+        assert!(!out.contains("+  format: json"));
+    }
+
+    #[test]
+    fn diff_interleaved_edits() {
+        let mut e = ed_with("1\n2\n3\n4\n5");
+        e.execute("e 2 nine");
+        e.execute("e 4 eight");
+        let out = e.execute("diff");
+        assert!(out.contains("-2"));
+        assert!(out.contains("+nine"));
+        assert!(out.contains("-4"));
+        assert!(out.contains("+eight"));
+        assert!(!out.contains("-3"));
+        assert!(!out.contains("+3"));
     }
 
     #[test]
