@@ -132,7 +132,7 @@ I/O CONTRACT
   - ked only edits UTF-8 text: non-UTF-8 files are refused at open time
     instead of being silently rewritten. The line-ending style detected at
     load (LF / CRLF) and the presence of a trailing newline are preserved
-    when saving.
+    when saving (an empty buffer gains a trailing newline).
   - Exit codes: 0 normal, 2 usage error.
 
 COMMANDS  (full | short — syntax)
@@ -277,7 +277,7 @@ const HELP_AI_JA: &str = r##"【ked とは】
   - ked が扱うのは UTF-8 テキストのみ。UTF-8 でないファイル（Shift_JIS 等）は
     開く時点でエラーになり、黙って書き換わることはない。
     改行コード（LF / CRLF）と末尾の改行の有無は読み込み時に検出し、
-    保存時もそのまま維持する。
+    保存時もそのまま維持する（ただし空のバッファには改行を付ける）。
   - 終了コード: 0 = 正常、2 = 使い方エラー。
 
 【コマンド一覧】（フル | 短縮 — 構文）

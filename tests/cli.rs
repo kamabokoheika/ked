@@ -277,3 +277,14 @@ fn missing_trailing_newline_is_preserved() {
     assert_eq!(std::fs::read(&p).unwrap(), b"one\nx\ntwo");
     std::fs::remove_file(&p).ok();
 }
+
+#[test]
+fn empty_file_gets_trailing_newline() {
+    let p = tmpfile("empty0");
+    std::fs::write(&p, b"").unwrap();
+    let path = p.to_str().unwrap();
+    let (_, e, c) = run_ked(&[path, "--lang", "en"], "a $ hello\nsq\n");
+    assert_eq!(c, 0, "stderr: {e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"hello\n");
+    std::fs::remove_file(&p).ok();
+}

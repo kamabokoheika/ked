@@ -236,7 +236,9 @@ impl Editor {
     pub fn load_str(&mut self, s: &str) {
         self.lines = s.lines().map(|l| l.to_string()).collect();
         self.crlf = s.contains("\r\n");
-        self.trailing_newline = s.ends_with('\n');
+        // an empty buffer gains a trailing newline (Unix convention for new
+        // files); otherwise preserve exactly what was loaded
+        self.trailing_newline = self.lines.is_empty() || s.ends_with('\n');
         self.initial = self.lines.clone();
         self.undo.clear();
         self.redo.clear();
@@ -2241,6 +2243,20 @@ mod tests {
         e.load_str("a\r\nb\n");
         assert!(e.uses_crlf());
         assert_eq!(e.content(), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn empty_file_gains_trailing_newline() {
+        // an existing 0-byte file: writing content must end with a newline
+        let mut e = Editor::new();
+        e.load_str("");
+        assert!(e.has_trailing_newline());
+        e.execute("a $ hello");
+        assert_eq!(e.content(), "hello\n");
+        // a brand-new (never loaded) buffer too
+        let mut e2 = en();
+        e2.execute("add $ hello");
+        assert_eq!(e2.content(), "hello\n");
     }
 
     #[test]
