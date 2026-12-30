@@ -16,7 +16,6 @@ jobs:
   build:
     name: build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,17 +44,9 @@ jobs:
             target: aarch64-pc-windows-msvc
             name: windows-aarch64
             pkg: zip
-          # macOS: hosted runner capacity is tight; never let it block a release
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            name: macos-aarch64
-            pkg: tgz
-            optional: true
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            name: macos-x86_64
-            pkg: tgz
-            optional: true
+          # macOS: built in a separate best-effort workflow
+          # (release-macos.yml) so hosted-runner capacity can never block
+          # a release. See that file.
           # WebAssembly (FFI for JS / Java hosts)
           - os: ubuntu-latest
             target: wasm32-unknown-unknown

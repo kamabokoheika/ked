@@ -1,0 +1,85 @@
+name: release-macos
+
+# macOS builds run in their own best-effort workflow so that hosted-runner
+# capacity (which is tight for macOS and where acquisition failures bypass
+# continue-on-error) can never block the main release pipeline or turn its
+# badge red. Both macOS targets are built on a single runner.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-macos:
+    name: build macOS (aarch64 + x86_64 on one runner)
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build both targets
+        shell: bash
+        run: |
+          V="$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)"
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p dist
+          cp "target/aarch64-apple-darwin/release/ked" "dist/ked-${V}-macos-aarch64"
+          cp "target/x86_64-apple-darwin/release/ked" "dist/ked-${V}-macos-x86_64"
+          chmod +x dist/ked-*
+
+      - name: Package
+        shell: bash
+        run: |
+          cd dist
+          for f in ked-*; do tar -czf "${f}.tar.gz" "$f" && rm "$f"; done
+          ls
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  upload:
+    name: attach macOS assets to the release
+    needs: build-macos
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: dist
+
+      - name: Wait for the release, then upload assets + refresh checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          for i in $(seq 1 20); do
+            if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
+              mkdir -p rel
+              gh release download "$TAG" --repo "${{ github.repository }}" -D rel --clobber
+              (cd rel && sha256sum ked-* > SHA256SUMS.txt)
+              gh release upload "$TAG" "rel/SHA256SUMS.txt" --repo "${{ github.repository }}" --clobber
+              echo "macOS assets attached to $TAG"
+              exit 0
+            fi
+            echo "release $TAG not found yet; retrying ($i/20)"
+            sleep 30
+          done
+          echo "release $TAG never appeared; skipping macOS asset upload" >&2
+          exit 0
