@@ -19,6 +19,10 @@ const WINDOW_SPAN: usize = 30;
 /// ~D² i32 = 4 MB worst case); full rewrites beyond this fall back to the
 /// cheap whole-middle report with an explicit note.
 const MYERS_D_CAP: usize = 1_000;
+/// Max output lines for the non-precise diff fallbacks; beyond this only a
+/// summary is shown (keeps fallback output in line with the precise path's
+/// own worst case of ~2·D lines).
+const FALLBACK_DUMP_MAX_LINES: usize = 2_000;
 
 // ---------------------------------------------------------------------------
 // Language / config
@@ -1020,19 +1024,59 @@ impl Editor {
         };
         if !precise {
             out.clear();
-            for l in a {
-                out.push(self.paint_diff('-', l));
+            let dump_max = FALLBACK_DUMP_MAX_LINES;
+            let summarized;
+            if a.len() == b.len() {
+                // same line count: compare positionally, report only the
+                // differing lines
+                let pairs = a.iter().zip(b.iter()).filter(|(x, y)| x != y).count();
+                if pairs * 2 <= dump_max {
+                    summarized = false;
+                    for (x, y) in a.iter().zip(b.iter()) {
+                        if x != y {
+                            out.push(self.paint_diff('-', x));
+                            out.push(self.paint_diff('+', y));
+                        }
+                    }
+                } else {
+                    summarized = true;
+                    out.push(self.diff_summary_line(a.len(), b.len()));
+                }
+            } else if a.len() + b.len() <= dump_max {
+                summarized = false;
+                for l in a {
+                    out.push(self.paint_diff('-', l));
+                }
+                for l in b {
+                    out.push(self.paint_diff('+', l));
+                }
+            } else {
+                summarized = true;
+                out.push(self.diff_summary_line(a.len(), b.len()));
             }
-            for l in b {
-                out.push(self.paint_diff('+', l));
+            if !summarized {
+                out.push(m2(
+                    self.cfg.lang,
+                    "（変更が多いため簡易差分で表示しています）",
+                    "(approximated diff: too many changes for precise matching)",
+                ));
             }
-            out.push(m2(
-                self.cfg.lang,
-                "（変更が多いため簡易差分で表示しています）",
-                "(approximated diff: too many changes for precise matching)",
-            ));
         }
         Ok(out.join("\n"))
+    }
+
+    /// One-line summary used when the diff is too large to display.
+    fn diff_summary_line(&self, dels: usize, adds: usize) -> String {
+        match self.cfg.lang {
+            Lang::Ja => format!(
+                "差分が大きすぎるため要約のみ表示: -{dels} 行 / +{adds} 行（計 {} 行の変更）",
+                dels + adds
+            ),
+            Lang::En => format!(
+                "diff too large to display: -{dels} lines / +{adds} lines ({} changed in total)",
+                dels + adds
+            ),
+        }
     }
 
     /// Myers O(ND) shortest-edit diff over the edited middle, emitted in
@@ -1946,8 +1990,30 @@ mod tests {
     }
 
     #[test]
-    fn diff_fallback_notes_approximation() {
-        // beyond the Myers D-cap (every 2nd line of 3000 changes: D = 3000)
+    fn diff_fallback_positional_compare() {
+        // equal-length fallback (D = 1500 > cap): only differing lines appear
+        let mut original = String::new();
+        let mut modified = String::new();
+        for i in 1..=3000 {
+            original.push_str(&format!("line{i}\n"));
+            if i % 4 == 0 {
+                modified.push_str(&format!("CHANGED{i}\n"));
+            } else {
+                modified.push_str(&format!("line{i}\n"));
+            }
+        }
+        let mut e = ed_with(&modified);
+        e.initial = original.lines().map(|l| l.to_string()).collect();
+        let out = e.execute("diff");
+        assert_eq!(out.lines().filter(|l| l.starts_with('-')).count(), 750);
+        assert_eq!(out.lines().filter(|l| l.starts_with('+')).count(), 750);
+        assert!(out.contains("approximated"));
+        assert!(!out.contains("too large to display"));
+    }
+
+    #[test]
+    fn diff_fallback_summary_when_huge() {
+        // 1500 differing pairs -> 3000 lines > dump cap -> one-line summary
         let mut original = String::new();
         let mut modified = String::new();
         for i in 1..=3000 {
@@ -1961,9 +2027,10 @@ mod tests {
         let mut e = ed_with(&modified);
         e.initial = original.lines().map(|l| l.to_string()).collect();
         let out = e.execute("diff");
-        assert!(out.contains("approximated"));
-        assert!(out.contains("-line1"));
-        assert!(out.contains("+CHANGED2"));
+        assert_eq!(out.lines().count(), 1);
+        assert!(out.contains("too large to display"));
+        assert!(out.contains("-1500"));
+        assert!(out.contains("+1500"));
     }
 
     #[test]
