@@ -15,9 +15,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const WINDOW_MAX: usize = 40;
 /// Lines shown around the cursor when windowing a large file.
 const WINDOW_SPAN: usize = 30;
-/// DP cells allowed for the LCS in `diff` (8 MB transient worst case); larger
-/// rewritten middles fall back to the cheap whole-middle report.
-const LCS_CELL_BUDGET: u64 = 2_000_000;
+/// Max edit distance for the precise Myers diff in `diff` (trace memory
+/// ~D² i32 = 4 MB worst case); full rewrites beyond this fall back to the
+/// cheap whole-middle report with an explicit note.
+const MYERS_D_CAP: usize = 1_000;
 
 // ---------------------------------------------------------------------------
 // Language / config
@@ -981,9 +982,11 @@ impl Editor {
         }
     }
 
-    /// Line diff: trim the common prefix/suffix, then run an LCS over the
-    /// (usually tiny) edited middle so only truly changed lines appear.
-    /// Falls back to the cheap whole-middle report when the middle is huge.
+    /// Line diff: trim the common prefix/suffix, then run Myers O(ND) over the
+    /// edited middle so only truly changed lines appear — even for scattered
+    /// edits in large files. When the edit distance exceeds MYERS_D_CAP
+    /// (massive rewrite), fall back to the cheap whole-middle report with an
+    /// explicit note so readers know it is approximated.
     fn cmd_diff(&self) -> Result<String, Fail> {
         let old = &self.initial;
         let new = &self.lines;
@@ -1002,64 +1005,120 @@ impl Editor {
         let a = &old[p..old.len() - s];
         let b = &new[p..new.len() - s];
         let mut out: Vec<String> = Vec::new();
-        if a.is_empty() {
+        let precise = if a.is_empty() {
             for l in b {
                 out.push(self.paint_diff('+', l));
             }
+            true
         } else if b.is_empty() {
             for l in a {
                 out.push(self.paint_diff('-', l));
             }
-        } else if (a.len() as u64 + 1) * (b.len() as u64 + 1) <= LCS_CELL_BUDGET {
-            self.lcs_diff(a, b, &mut out);
+            true
         } else {
+            self.myers_diff(a, b, &mut out)
+        };
+        if !precise {
+            out.clear();
             for l in a {
                 out.push(self.paint_diff('-', l));
             }
             for l in b {
                 out.push(self.paint_diff('+', l));
             }
+            out.push(m2(
+                self.cfg.lang,
+                "（変更が多いため簡易差分で表示しています）",
+                "(approximated diff: too many changes for precise matching)",
+            ));
         }
         Ok(out.join("\n"))
     }
 
-    /// LCS (dynamic programming) walk over the edited middle, emitting
-    /// deletions before insertions at each edit point, in document order.
-    fn lcs_diff(&self, a: &[String], b: &[String], out: &mut Vec<String>) {
-        let n = a.len();
-        let m = b.len();
-        let w = m + 1;
-        let mut dp = vec![0u32; (n + 1) * w];
-        for i in (0..n).rev() {
-            for j in (0..m).rev() {
-                dp[i * w + j] = if a[i] == b[j] {
-                    dp[(i + 1) * w + j + 1] + 1
-                } else {
-                    dp[(i + 1) * w + j].max(dp[i * w + j + 1])
-                };
+    /// Myers O(ND) shortest-edit diff over the edited middle, emitted in
+    /// document order (deletions before insertions at each edit point).
+    /// Returns false when the edit distance exceeds MYERS_D_CAP, leaving
+    /// `out` untouched.
+    fn myers_diff(&self, a: &[String], b: &[String], out: &mut Vec<String>) -> bool {
+        let n = a.len() as i32;
+        let m = b.len() as i32;
+        let off = MYERS_D_CAP as i32 + 1;
+        let mut v = vec![0i32; 2 * MYERS_D_CAP + 3];
+        let mut trace: Vec<Vec<i32>> = Vec::new();
+        let max_d = n + m;
+        let mut found: i32 = -1;
+        'search: for d in 0..=max_d {
+            if d as usize > MYERS_D_CAP {
+                return false;
+            }
+            // snapshot the pre-step values (window [-d, d]) for backtracking
+            let mut snap = vec![0i32; (2 * d + 1) as usize];
+            for k in -d..=d {
+                snap[(k + d) as usize] = v[(k + off) as usize];
+            }
+            trace.push(snap);
+            for k in (-d..=d).rev().step_by(2) {
+                let mut x =
+                    if k == -d || (k != d && v[(k - 1 + off) as usize] < v[(k + 1 + off) as usize])
+                    {
+                        v[(k + 1 + off) as usize]
+                    } else {
+                        v[(k - 1 + off) as usize] + 1
+                    };
+                let mut y = x - k;
+                while x < n && y < m && a[x as usize] == b[y as usize] {
+                    x += 1;
+                    y += 1;
+                }
+                v[(k + off) as usize] = x;
+                if x >= n && y >= m {
+                    found = d;
+                    break 'search;
+                }
             }
         }
-        let (mut i, mut j) = (0usize, 0usize);
-        while i < n && j < m {
-            if a[i] == b[j] {
-                i += 1;
-                j += 1;
-            } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
-                out.push(self.paint_diff('-', &a[i]));
-                i += 1;
+        if found < 0 {
+            return false; // unreachable: a != b always has an edit script
+        }
+        // backtrack
+        let mut edits: Vec<(char, usize)> = Vec::new();
+        let (mut x, mut y) = (n, m);
+        for d in (1..=found).rev() {
+            let snap = &trace[d as usize];
+            let k = x - y;
+            let (prev_x, prev_y);
+            if k == -d || (k != d && snap[(k - 1 + d) as usize] < snap[(k + 1 + d) as usize]) {
+                prev_x = snap[(k + 1 + d) as usize];
+                prev_y = prev_x - (k + 1);
             } else {
-                out.push(self.paint_diff('+', &b[j]));
-                j += 1;
+                prev_x = snap[(k - 1 + d) as usize];
+                prev_y = prev_x - (k - 1);
+            }
+            while x > prev_x && y > prev_y {
+                x -= 1;
+                y -= 1;
+            }
+            if x == prev_x {
+                edits.push(('+', prev_y as usize));
+            } else {
+                edits.push(('-', prev_x as usize));
+            }
+            x = prev_x;
+            y = prev_y;
+        }
+        while x > 0 && y > 0 {
+            x -= 1;
+            y -= 1;
+        }
+        edits.reverse();
+        for (sign, idx) in edits {
+            if sign == '-' {
+                out.push(self.paint_diff('-', &a[idx]));
+            } else {
+                out.push(self.paint_diff('+', &b[idx]));
             }
         }
-        while i < n {
-            out.push(self.paint_diff('-', &a[i]));
-            i += 1;
-        }
-        while j < m {
-            out.push(self.paint_diff('+', &b[j]));
-            j += 1;
-        }
+        true
     }
 
     fn cmd_save(&mut self) -> Result<String, Fail> {
@@ -1856,6 +1915,55 @@ mod tests {
         assert!(out.contains("+eight"));
         assert!(!out.contains("-3"));
         assert!(!out.contains("+3"));
+    }
+
+    #[test]
+    fn diff_precise_on_large_scattered_edits() {
+        // regression (agent field report): scattered edits in a 3000-line file
+        // used to exceed the old DP budget and fall back to the whole-middle
+        // dump. 300 scattered edits (D = 600) stay well within the Myers cap.
+        let mut original = String::new();
+        let mut modified = String::new();
+        for i in 1..=3000 {
+            original.push_str(&format!("line{i}\n"));
+            if i % 10 == 0 {
+                modified.push_str(&format!("CHANGED{i}\n"));
+            } else {
+                modified.push_str(&format!("line{i}\n"));
+            }
+        }
+        let mut e = ed_with(&modified);
+        e.initial = original.lines().map(|l| l.to_string()).collect();
+        let out = e.execute("diff");
+        assert_eq!(out.lines().filter(|l| l.starts_with('-')).count(), 300);
+        assert_eq!(out.lines().filter(|l| l.starts_with('+')).count(), 300);
+        assert!(out.contains("-line10"));
+        assert!(out.contains("+CHANGED10"));
+        assert!(out.contains("+CHANGED3000"));
+        assert!(!out.contains("-line2\n"));
+        assert!(!out.contains("+line2\n"));
+        assert!(!out.contains("approximated"));
+    }
+
+    #[test]
+    fn diff_fallback_notes_approximation() {
+        // beyond the Myers D-cap (every 2nd line of 3000 changes: D = 3000)
+        let mut original = String::new();
+        let mut modified = String::new();
+        for i in 1..=3000 {
+            original.push_str(&format!("line{i}\n"));
+            if i % 2 == 0 {
+                modified.push_str(&format!("CHANGED{i}\n"));
+            } else {
+                modified.push_str(&format!("line{i}\n"));
+            }
+        }
+        let mut e = ed_with(&modified);
+        e.initial = original.lines().map(|l| l.to_string()).collect();
+        let out = e.execute("diff");
+        assert!(out.contains("approximated"));
+        assert!(out.contains("-line1"));
+        assert!(out.contains("+CHANGED2"));
     }
 
     #[test]
