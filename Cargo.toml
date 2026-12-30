@@ -1,0 +1,34 @@
+[package]
+name = "ked"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.70"
+description = "ked (Kamaboko Editor) - ultra-light, zero-dependency, pure-text line editor for humans, AI agents, SSH, WASM and game servers"
+authors = ["kamabokoheika"]
+license = "MIT"
+repository = "https://github.com/kamabokoheika/ked"
+readme = "README.md"
+keywords = ["editor", "line-editor", "wasm", "terminal", "ai"]
+categories = ["command-line-utilities", "text-editors"]
+
+[lib]
+name = "ked"
+path = "src/lib.rs"
+# The cdylib (ked.wasm) is produced on demand with:
+#   cargo rustc --release --target wasm32-unknown-unknown --crate-type cdylib
+# This keeps native host builds free of output-filename collisions with the bin.
+crate-type = ["lib"]
+
+[[bin]]
+name = "ked"
+path = "src/main.rs"
+
+# Absolute rule: zero external crates. std only.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
