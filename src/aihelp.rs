@@ -131,7 +131,8 @@ I/O CONTRACT
     r 3 "unwanted text" "" deletes that text.
   - ked only edits UTF-8 text: non-UTF-8 files are refused at open time
     instead of being silently rewritten. The line-ending style detected at
-    load (LF / CRLF) is preserved when saving.
+    load (LF / CRLF) and the presence of a trailing newline are preserved
+    when saving.
   - Exit codes: 0 normal, 2 usage error.
 
 COMMANDS  (full | short — syntax)
@@ -275,7 +276,8 @@ const HELP_AI_JA: &str = r##"【ked とは】
     r 3 "不要な文字" "" でその文字列だけを削除できる。
   - ked が扱うのは UTF-8 テキストのみ。UTF-8 でないファイル（Shift_JIS 等）は
     開く時点でエラーになり、黙って書き換わることはない。
-    改行コード（LF / CRLF）は読み込み時に検出し、保存時もそのスタイルを維持する。
+    改行コード（LF / CRLF）と末尾の改行の有無は読み込み時に検出し、
+    保存時もそのまま維持する。
   - 終了コード: 0 = 正常、2 = 使い方エラー。
 
 【コマンド一覧】（フル | 短縮 — 構文）

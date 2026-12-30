@@ -194,6 +194,8 @@ pub struct Editor {
     hooks_allowed: bool,
     /// line-ending style sniffed at load time (true = CRLF), kept on save
     crlf: bool,
+    /// whether the loaded text ended with a newline, kept on save
+    trailing_newline: bool,
 }
 
 impl Default for Editor {
@@ -224,6 +226,7 @@ impl Editor {
             path: None,
             hooks_allowed: true,
             crlf: false,
+            trailing_newline: true,
         }
     }
 
@@ -233,6 +236,7 @@ impl Editor {
     pub fn load_str(&mut self, s: &str) {
         self.lines = s.lines().map(|l| l.to_string()).collect();
         self.crlf = s.contains("\r\n");
+        self.trailing_newline = s.ends_with('\n');
         self.initial = self.lines.clone();
         self.undo.clear();
         self.redo.clear();
@@ -247,10 +251,16 @@ impl Editor {
     /// The line-ending style sniffed at load time is preserved.
     pub fn content(&self) -> String {
         let sep = if self.crlf { "\r\n" } else { "\n" };
-        let mut s = String::with_capacity(self.lines.iter().map(|l| l.len() + 1).sum());
+        if self.lines.is_empty() {
+            return String::new();
+        }
+        let mut s = String::with_capacity(self.lines.iter().map(|l| l.len() + 2).sum());
         for l in &self.lines {
             s.push_str(l);
             s.push_str(sep);
+        }
+        if !self.trailing_newline {
+            s.truncate(s.len() - sep.len());
         }
         s
     }
@@ -258,6 +268,11 @@ impl Editor {
     /// Line-ending style sniffed at load time (true = CRLF, false = LF).
     pub fn uses_crlf(&self) -> bool {
         self.crlf
+    }
+
+    /// Whether the loaded text ended with a newline (preserved on save).
+    pub fn has_trailing_newline(&self) -> bool {
+        self.trailing_newline
     }
 
     pub fn lines(&self) -> &[String] {
@@ -2226,6 +2241,18 @@ mod tests {
         e.load_str("a\r\nb\n");
         assert!(e.uses_crlf());
         assert_eq!(e.content(), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn trailing_newline_preserved() {
+        let mut e = Editor::new();
+        e.load_str("a\nb");
+        assert!(!e.has_trailing_newline());
+        e.execute("a 1 x");
+        assert_eq!(e.content(), "a\nx\nb");
+        let mut e2 = ed_with("a\nb\n");
+        e2.execute("a 1 x");
+        assert_eq!(e2.content(), "a\nx\nb\n");
     }
 
     #[test]

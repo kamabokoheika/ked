@@ -266,3 +266,14 @@ fn crlf_file_keeps_line_endings() {
     assert_eq!(std::fs::read(&p).unwrap(), b"one\r\nTWO\r\n");
     std::fs::remove_file(&p).ok();
 }
+
+#[test]
+fn missing_trailing_newline_is_preserved() {
+    let p = tmpfile("nonl");
+    std::fs::write(&p, b"one\ntwo").unwrap();
+    let path = p.to_str().unwrap();
+    let (_, e, c) = run_ked(&[path, "--lang", "en"], "a 1 x\nsq\n");
+    assert_eq!(c, 0, "stderr: {e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"one\nx\ntwo");
+    std::fs::remove_file(&p).ok();
+}
