@@ -11,7 +11,7 @@ An ultra-light, zero-dependency, pure-text line editor — for humans *and* AI a
 ![rust](https://img.shields.io/badge/rust-1.70%2B-orange)
 ![AI generated](https://img.shields.io/badge/AI%20generated-102%25-purple)
 
-1バイナリ / 最小約141 KB / `std` のみ / ncurses 不要 — **平文の入出力だけで完結する**ので、
+1バイナリ / 最小約145 KB / `std` のみ / ncurses 不要 — **平文の入出力だけで完結する**ので、
 AIエージェントのツール実行・ゲーム内チャット・低速 SSH・Wasm でも崩れません。
 
 </div>
@@ -261,8 +261,8 @@ ked --ai-help            # システムプロンプトやツール説明書と�
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo rustc --release --target wasm32-unknown-unknown --lib --crate-type cdylib
-# → target/wasm32-unknown-unknown/release/ked.wasm（stable で約74 KB）
-#   リリース成果物（nightly 最適化ビルド）は約56 KB
+# → target/wasm32-unknown-unknown/release/ked.wasm（stable で約78 KB）
+#   リリース成果物（nightly 最適化ビルド）は約59 KB
 ```
 
 リニアメモリ経由の FFI を公開（1呼び出し = 1コマンド、パイプと同一プロトコル）:
@@ -301,8 +301,8 @@ Java（Minecraft プラグイン等）からは [Chicory](https://github.com/dyl
 
 | ビルド | `ked` バイナリ | `ked.wasm` |
 |---|---|---|
-| stable（`cargo build --release`） | 約 272 KB | 約 74 KB |
-| **nightly サイズ最適化**（リリース成果物） | **約 141 KB** | **約 56 KB** |
+| stable（`cargo build --release`） | 約 277 KB | 約 78 KB |
+| **nightly サイズ最適化**（リリース成果物） | **約 145 KB** | **約 59 KB** |
 
 ```toml
 [profile.release]
